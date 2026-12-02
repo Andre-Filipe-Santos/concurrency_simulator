@@ -142,8 +142,8 @@ int main(int argc, char *argv[]) {
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
 
-    printf("OSSIM: scheduler=%s, eviction=%s, vpages=%d, pframes=%d, threshold=%d\n",
-           get_sched_algo_str(), get_eviction_algo_str(), num_vpages, num_pframes, min_pages_threshold);
+    printf("OSSIM: scheduler=%s, eviction=%s, vpages=%d, pframes=%d, threshold=%d, cores=%d\n",
+           get_sched_algo_str(), get_eviction_algo_str(), num_vpages, num_pframes, min_pages_threshold, num_cores);
 
     queue_t command_queue = {0};
     queue_t ready_queue = {0};
