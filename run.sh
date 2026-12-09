@@ -23,6 +23,7 @@ Opcoes:
   --threshold N       frames livres minimas               (omissao: 3)
   --vm ALGO           FIFO | RANDOM | LRU | NRU | CLOCK   (omissao: FIFO)
   --sched ALGO        FIFO | RR | MLFQ                    (omissao: FIFO)
+  --cores N           numero de cores simulados           (omissao: 1)
   -h, --help          mostra esta ajuda
 
 Qualquer outro argumento e passado tal e qual ao ossim.

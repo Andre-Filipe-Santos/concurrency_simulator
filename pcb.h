@@ -28,8 +28,10 @@ typedef struct pcb_st{
     uint32_t sockfd;               // Socket file descriptor for communication with the application
     uint32_t last_update_time_ms;  // Last time the PCB was updated
 
-    // MLFQ (TP3): nível de prioridade atual (0 = mais alta) e tempo de CPU já
-    // gasto neste nível (allotment). Mantêm-se entre bursts (regra 4 do OSTEP).
+    // MLFQ (TP3): fila/nível de prioridade atual (número maior = prioridade mais
+    // alta, como nos slides: Q2 > Q1 > Q0) e tempo de CPU já
+    // gasto (somado) nesta fila. Mantém-se entre bursts (regra 4: "mesmo que
+    // tenha feito E/S pelo meio").
     int mlfq_level;
     uint32_t mlfq_used_ms;
     uint32_t mlfq_boost_epoch;     // último priority boost (regra 5) já aplicado a este PCB

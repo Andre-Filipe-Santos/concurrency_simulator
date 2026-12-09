@@ -5,7 +5,10 @@ set(CMAKE_C_STANDARD 11)
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
-add_executable(ossim ossim.c queue.c scheduler.c virtmem.c)
+# TP3: o ossim usa threads POSIX (pthreads).
+find_package(Threads REQUIRED)
+add_executable(ossim ossim.c queue.c scheduler.c virtmem.c sync.c)
+target_link_libraries(ossim Threads::Threads)
 
 add_executable(application application.c burst_queue.c)
 

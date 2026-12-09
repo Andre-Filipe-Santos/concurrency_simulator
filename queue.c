@@ -12,6 +12,8 @@
 
 #include "debug.h"
 #include "virtmem.h"
+#include "sync.h"
+#include "scheduler.h"   // MLFQ_TOP
 
 static uint32_t PID = 0;
 static uint32_t start_time_ms = 0;
@@ -40,7 +42,7 @@ pcb_t *new_pcb(pid_t pid, uint32_t sockfd, uint32_t time_ms) {
     new_task->time_ms = time_ms;
     new_task->ellapsed_time_ms = 0;
     new_task->last_update_time_ms = 0;
-    new_task->mlfq_level = 0;        // regra 3 do MLFQ: um processo novo entra no nível mais alto
+    new_task->mlfq_level = MLFQ_TOP; // regra 3 do MLFQ: um processo novo entra na fila mais alta (Q2)
     new_task->mlfq_used_ms = 0;
     new_task->mlfq_boost_epoch = 0;
 
@@ -177,17 +179,52 @@ ssize_t receive_msg(int sockfd, void *msg, ssize_t msg_len) {
     return off;
 }
 
+/*
+ * Lista PRIVADA do command_worker com os processos cujo próximo pedido (RUN/BLOCK)
+ * ainda não chegou. Só a thread command_worker lhe mexe, por isso não precisa de lock.
+ * As outras threads nunca mexem nesta lista: entregam os processos na command_queue
+ * partilhada (a "caixa de entrada", protegida pelo command_lock), e o command_worker
+ * passa-os de lá para aqui no início de cada chamada.
+ */
+static queue_t polling_queue = {0};
+
 /**
  * @brief Accept new client connections and service the COMMAND queue.
  *
  * New connections become PCBs in the COMMAND queue. PCBs already in COMMAND are
  * polled for a RUN or BLOCK message and moved to READY / BLOCKED accordingly.
+ *
+ * TP3: esta rotina é executada pela thread command_worker, em paralelo com os
+ * core_worker e o block_worker. Os processos "em COMMAND" estão em dois sítios:
+ *   - command_queue (partilhada, command_lock): onde os core_worker (fim de burst)
+ *     e o block_worker (fim de E/S) os entregam;
+ *   - polling_queue (privada desta thread): onde esta rotina lê os sockets.
+ *
+ * Passos:
+ *   1. com o command_lock: passar tudo da command_queue para a polling_queue
+ *      (operação curta, só ponteiros);
+ *   2. SEM lock: aceitar ligações novas e ler os sockets (chamadas ao sistema
+ *      lentas — ficam fora das secções críticas, OSTEP Fig. 29.8);
+ *   3. para cada RUN: com o ready_lock, pôr na ready_queue e acordar um core
+ *      (pthread_cond_signal); para cada BLOCK: com o blocked_lock, pôr na
+ *      blocked_queue e acordar o block_worker; para uma aplicação que terminou:
+ *      com o vm_lock, libertar as suas páginas.
+ * Esta thread nunca tem dois locks ao mesmo tempo (ver sync.h).
  */
 void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t *ready_queue,
                         int server_fd, uint32_t current_time_ms,
                         frame_table_t *frame_table, swap_hash_t *swap)
 {
-    // Accept new client connections
+    // Passo 1: recolher da caixa de entrada partilhada os processos entregues
+    // pelos cores e pelo block_worker desde a última chamada.
+    Pthread_mutex_lock(&command_lock);
+    pcb_t *arrived;
+    while ((arrived = dequeue_pcb(command_queue)) != NULL) {
+        enqueue_pcb(&polling_queue, arrived);
+    }
+    Pthread_mutex_unlock(&command_lock);
+
+    // Passo 2a: aceitar ligações novas (sem lock: a polling_queue é privada).
     int client_fd;
     do {
         client_fd = accept(server_fd, NULL, NULL);
@@ -217,11 +254,13 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
         DBG("[Scheduler] New client connected: fd=%d", client_fd);
 
         pcb_t *pcb = new_pcb(++PID, client_fd, 0);
-        enqueue_pcb(command_queue, pcb);
+        enqueue_pcb(&polling_queue, pcb);
+        printf("[COMMAND_WORKER tid=%ld] t=%u ms: new application connected (fd=%d)\n",
+               thread_tid(), current_time_ms, client_fd);
     } while (client_fd > 0);
 
-    // Walk the COMMAND queue looking for messages
-    queue_elem_t *elem = command_queue->head;
+    // Passo 2b: percorrer a lista privada à procura de mensagens (sem lock).
+    queue_elem_t *elem = polling_queue.head;
     while (elem != NULL) {
         pcb_t *current_pcb = elem->pcb;
         msg_t msg;
@@ -234,15 +273,39 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
 
         if (n < 0) {
             DBG("Connection closed by client (fd=%d)", current_pcb->sockfd);
+            // A aplicação terminou: libertar as suas frames e o swap. A memória
+            // virtual é partilhada com os core_worker -> vm_lock.
+            Pthread_mutex_lock(&vm_lock);
             free_pages(frame_table, swap, current_pcb);
+            Pthread_mutex_unlock(&vm_lock);
             free(current_pcb->page_table.ptes);
             queue_elem_t *next = elem->next;
-            remove_queue_elem(command_queue, elem);
+            remove_queue_elem(&polling_queue, elem);
             close(current_pcb->sockfd);
             free(current_pcb);
             free(elem);
             elem = next;
             continue;
+        }
+
+        if (msg.request != PROCESS_REQUEST_RUN && msg.request != PROCESS_REQUEST_BLOCK) {
+            printf("Unexpected message received from client\n");
+            elem = elem->next;
+            continue;
+        }
+
+        // Send ACK back to the client (sem lock).
+        // TEM de ser enviado ANTES de o processo ser entregue à ready_queue ou à
+        // blocked_queue: a partir desse momento um core (ou o block_worker) pode
+        // terminar o pedido e enviar DONE, e a aplicação espera sempre ACK e só
+        // depois DONE (application.c). Enviar o ACK primeiro garante essa ordem.
+        msg_t ack_msg = {
+            .pid = msg.pid,
+            .request = PROCESS_REQUEST_ACK,
+            .time_ms = current_time_ms
+        };
+        if (write(current_pcb->sockfd, &ack_msg, sizeof(msg_t)) != sizeof(msg_t)) {
+            perror("write");
         }
 
         if (msg.request == PROCESS_REQUEST_RUN) {
@@ -252,35 +315,37 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
             current_pcb->status = TASK_RUNNING;
             current_pcb->requested_pages = msg.pages;
 
+            // Passo 3: pôr o processo na ready_queue (partilhada com os cores) e
+            // acordar UM core que esteja em pthread_cond_wait(&ready_cond, ...).
+            // O signal é feito com o lock na mão (OSTEP cap. 30, "Always Hold The
+            // Lock While Signaling"): assim nenhum core pode estar entre "ver a fila
+            // vazia" e "adormecer" quando o signal acontece (lost wakeup).
+            Pthread_mutex_lock(&ready_lock);
             enqueue_pcb(ready_queue, current_pcb);
+            printf("[COMMAND_WORKER tid=%ld] t=%u ms: RUN  PID %d (%u ms) -> ready_queue\n",
+                   thread_tid(), current_time_ms, current_pcb->pid, current_pcb->time_ms);
+            Pthread_cond_signal(&ready_cond);
+            Pthread_mutex_unlock(&ready_lock);
 
         } else if (msg.request == PROCESS_REQUEST_BLOCK) {
             current_pcb->pid = msg.pid;
             current_pcb->time_ms = msg.time_ms;
             current_pcb->status = TASK_BLOCKED;
 
+            // Passo 3: pôr o processo na blocked_queue (partilhada com o block_worker)
+            // e acordá-lo, caso esteja à espera de a fila deixar de estar vazia.
+            Pthread_mutex_lock(&blocked_lock);
             enqueue_pcb(blocked_queue, current_pcb);
-
-        } else {
-            printf("Unexpected message received from client\n");
-            elem = elem->next;
-            continue;
+            printf("[COMMAND_WORKER tid=%ld] t=%u ms: BLOCK PID %d (%u ms) -> blocked_queue\n",
+                   thread_tid(), current_time_ms, current_pcb->pid, current_pcb->time_ms);
+            Pthread_cond_signal(&blocked_cond);
+            Pthread_mutex_unlock(&blocked_lock);
         }
 
         queue_elem_t *next = elem->next;
-        remove_queue_elem(command_queue, elem);
+        remove_queue_elem(&polling_queue, elem);
         free(elem);
         elem = next;
-
-        // Send ACK back to the client
-        msg_t ack_msg = {
-            .pid = current_pcb->pid,
-            .request = PROCESS_REQUEST_ACK,
-            .time_ms = current_time_ms
-        };
-        if (write(current_pcb->sockfd, &ack_msg, sizeof(msg_t)) != sizeof(msg_t)) {
-            perror("write");
-        }
     }
 }
 
@@ -289,8 +354,20 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
  *
  * Each tick decrements the remaining block time. When it reaches zero the PCB is
  * sent a DONE message and moved to the COMMAND queue for the next instruction.
+ *
+ * TP3: executada pela thread block_worker, em três fases, para nunca ter dois locks
+ * ao mesmo tempo e não fazer chamadas ao sistema dentro de secções críticas:
+ *   1) com o blocked_lock: avança o tempo de E/S e passa os processos cuja E/S
+ *      terminou para uma fila LOCAL (released), que só esta thread vê;
+ *   2) sem lock: envia DONE a cada um desses processos (write no socket);
+ *   3) com o command_lock: entrega-os na command_queue (caixa de entrada do
+ *      command_worker).
  */
 void check_blocked_queue(queue_t *blocked_queue, queue_t *command_queue, uint32_t current_time_ms) {
+    queue_t released = {0};   // fila local: não precisa de lock
+
+    // Fase 1: a blocked_queue é partilhada com o command_worker -> blocked_lock.
+    Pthread_mutex_lock(&blocked_lock);
     queue_elem_t *elem = blocked_queue->head;
     while (elem != NULL) {
         pcb_t *pcb = elem->pcb;
@@ -304,17 +381,9 @@ void check_blocked_queue(queue_t *blocked_queue, queue_t *command_queue, uint32_
         }
 
         if (pcb->time_ms == 0) {
-            msg_t msg = {
-                .pid = pcb->pid,
-                .request = PROCESS_REQUEST_DONE,
-                .time_ms = current_time_ms
-            };
-            if (write(pcb->sockfd, &msg, sizeof(msg_t)) != sizeof(msg_t)) {
-                perror("write");
-            }
             pcb->status = TASK_COMMAND;
             pcb->last_update_time_ms = current_time_ms;
-            enqueue_pcb(command_queue, pcb);
+            enqueue_pcb(&released, pcb);
 
             remove_queue_elem(blocked_queue, elem);
             queue_elem_t *tmp = elem;
@@ -324,4 +393,30 @@ void check_blocked_queue(queue_t *blocked_queue, queue_t *command_queue, uint32_
             elem = elem->next;
         }
     }
+    Pthread_mutex_unlock(&blocked_lock);
+
+    if (released.size == 0) return;
+
+    // Fase 2: avisar as aplicações (fora de qualquer lock). Os PCBs da fila local
+    // só são vistos por esta thread até serem entregues na fase 3.
+    for (queue_elem_t *e = released.head; e != NULL; e = e->next) {
+        msg_t msg = {
+            .pid = e->pcb->pid,
+            .request = PROCESS_REQUEST_DONE,
+            .time_ms = current_time_ms
+        };
+        if (write(e->pcb->sockfd, &msg, sizeof(msg_t)) != sizeof(msg_t)) {
+            perror("write");
+        }
+        printf("[BLOCK_WORKER tid=%ld] t=%u ms: PID %d finished its I/O -> command_queue\n",
+               thread_tid(), current_time_ms, e->pcb->pid);
+    }
+
+    // Fase 3: entregar os processos na command_queue (partilhada) -> command_lock.
+    Pthread_mutex_lock(&command_lock);
+    pcb_t *pcb;
+    while ((pcb = dequeue_pcb(&released)) != NULL) {
+        enqueue_pcb(command_queue, pcb);
+    }
+    Pthread_mutex_unlock(&command_lock);
 }
