@@ -22,7 +22,7 @@ Opcoes:
   --pframes N          frames fisicas                      (omissao: 10)
   --threshold N       frames livres minimas               (omissao: 3)
   --vm ALGO           FIFO | RANDOM | LRU | NRU | CLOCK   (omissao: FIFO)
-  --sched ALGO        FIFO | RR                           (omissao: FIFO)
+  --sched ALGO        FIFO | RR | MLFQ                    (omissao: FIFO)
   -h, --help          mostra esta ajuda
 
 Qualquer outro argumento e passado tal e qual ao ossim.

@@ -35,10 +35,14 @@ pcb_t *new_pcb(pid_t pid, uint32_t sockfd, uint32_t time_ms) {
     new_task->pid = pid;
     new_task->status = TASK_COMMAND;
     new_task->slice_start_ms = 0;
+    new_task->slice_used_ms = 0;
     new_task->sockfd = sockfd;
     new_task->time_ms = time_ms;
     new_task->ellapsed_time_ms = 0;
     new_task->last_update_time_ms = 0;
+    new_task->mlfq_level = 0;        // regra 3 do MLFQ: um processo novo entra no nível mais alto
+    new_task->mlfq_used_ms = 0;
+    new_task->mlfq_boost_epoch = 0;
 
     new_task->requested_pages.count = 0;
     for (int i = 0; i < MAX_PAGES; i++) new_task->requested_pages.ids[i] = 0;
