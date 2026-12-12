@@ -1,6 +1,8 @@
 # Processo interativo: bursts curtos de CPU (100 ms) seguidos de E/S (200 ms).
-# No MLFQ gasta pouco allotment de cada vez, por isso fica mais tempo no nivel 0
-# e ganha o CPU ao processo CPU-bound quando volta da E/S (regra 1).
+# No MLFQ usa pouco CPU de cada vez, por isso fica mais tempo nas filas de cima
+# (Q2, Q1) e ganha o CPU ao processo CPU-bound quando volta da E/S (regra 1).
+# O CPU usado numa fila soma-se entre bursts: ao fim de 3 bursts (300 >= 250 ms)
+# desce de Q2 para Q1 (regra 4).
 # Usar em conjunto com scenarios/cpu_longo.csv (ver o comentario nesse ficheiro).
 100,200,0,[7,8]
 100,200,0,[9,-10]

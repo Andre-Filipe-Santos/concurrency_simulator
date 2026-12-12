@@ -1,6 +1,6 @@
-# Processo CPU-bound: bursts longos (maiores do que o time-slice do RR, 500 ms,
-# e do que os allotments do MLFQ: 250, 500 e 1000 ms).
-# Serve para ver a preempcao no RR e a descida de nivel (Q0 -> Q1 -> Q2) no MLFQ.
+# Processo CPU-bound: bursts longos (maiores do que o time slice do RR, 500 ms,
+# e do que os time slices das filas do MLFQ: Q2 = 250, Q1 = 500, Q0 = 1000 ms).
+# Serve para ver a preempcao no RR e a descida de fila (Q2 -> Q1 -> Q0) no MLFQ.
 # Executar com, por exemplo:
 #   ./run.sh --sched RR   --vpages 16 --pframes 10 --threshold 1 --scen scenarios/cpu_longo.csv --scen scenarios/interativo.csv
 #   ./run.sh --sched MLFQ --vpages 16 --pframes 10 --threshold 1 --scen scenarios/cpu_longo.csv --scen scenarios/interativo.csv

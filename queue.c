@@ -255,8 +255,7 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
 
         pcb_t *pcb = new_pcb(++PID, client_fd, 0);
         enqueue_pcb(&polling_queue, pcb);
-        printf("[COMMAND_WORKER tid=%ld] t=%u ms: new application connected (fd=%d)\n",
-               thread_tid(), current_time_ms, client_fd);
+        sim_log(current_time_ms, "CMD", "new application connected (socket fd=%d)", client_fd);
     } while (client_fd > 0);
 
     // Passo 2b: percorrer a lista privada à procura de mensagens (sem lock).
@@ -273,6 +272,8 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
 
         if (n < 0) {
             DBG("Connection closed by client (fd=%d)", current_pcb->sockfd);
+            sim_log(current_time_ms, "CMD", "PID %d disconnected (socket fd=%d): application"
+                    " finished -> free its frames and swap", current_pcb->pid, current_pcb->sockfd);
             // A aplicação terminou: libertar as suas frames e o swap. A memória
             // virtual é partilhada com os core_worker -> vm_lock.
             Pthread_mutex_lock(&vm_lock);
@@ -322,8 +323,10 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
             // vazia" e "adormecer" quando o signal acontece (lost wakeup).
             Pthread_mutex_lock(&ready_lock);
             enqueue_pcb(ready_queue, current_pcb);
-            printf("[COMMAND_WORKER tid=%ld] t=%u ms: RUN  PID %d (%u ms) -> ready_queue\n",
-                   thread_tid(), current_time_ms, current_pcb->pid, current_pcb->time_ms);
+            sim_log(current_time_ms, "CMD", "PID %d requests RUN %u ms (%u page(s)) -> ACK sent;"
+                    " enters ready_queue (ready: %d) and signal ready_cond",
+                    current_pcb->pid, current_pcb->time_ms, current_pcb->requested_pages.count,
+                    sched_ready_count(ready_queue));
             Pthread_cond_signal(&ready_cond);
             Pthread_mutex_unlock(&ready_lock);
 
@@ -336,8 +339,9 @@ void check_new_commands(queue_t *command_queue, queue_t *blocked_queue, queue_t 
             // e acordá-lo, caso esteja à espera de a fila deixar de estar vazia.
             Pthread_mutex_lock(&blocked_lock);
             enqueue_pcb(blocked_queue, current_pcb);
-            printf("[COMMAND_WORKER tid=%ld] t=%u ms: BLOCK PID %d (%u ms) -> blocked_queue\n",
-                   thread_tid(), current_time_ms, current_pcb->pid, current_pcb->time_ms);
+            sim_log(current_time_ms, "CMD", "PID %d requests BLOCK %u ms (I/O) -> ACK sent;"
+                    " enters blocked_queue (blocked: %zd) and signal blocked_cond",
+                    current_pcb->pid, current_pcb->time_ms, blocked_queue->size);
             Pthread_cond_signal(&blocked_cond);
             Pthread_mutex_unlock(&blocked_lock);
         }
@@ -408,8 +412,8 @@ void check_blocked_queue(queue_t *blocked_queue, queue_t *command_queue, uint32_
         if (write(e->pcb->sockfd, &msg, sizeof(msg_t)) != sizeof(msg_t)) {
             perror("write");
         }
-        printf("[BLOCK_WORKER tid=%ld] t=%u ms: PID %d finished its I/O -> command_queue\n",
-               thread_tid(), current_time_ms, e->pcb->pid);
+        sim_log(current_time_ms, "I/O", "PID %d finished its BLOCK (I/O) -> DONE sent;"
+                " back to command_queue, waits for its next request", e->pcb->pid);
     }
 
     // Fase 3: entregar os processos na command_queue (partilhada) -> command_lock.

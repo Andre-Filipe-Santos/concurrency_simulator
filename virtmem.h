@@ -52,6 +52,9 @@ int swap_out(swap_hash_t *swap, frame_desc_t *fd);
 int swap_in(swap_hash_t *swap, frame_desc_t *fd);
 void destroy_swap(swap_hash_t *swap);
 
+/* Etiqueta da coluna "origem" das mensagens da memória virtual (ex.: "VM LRU"). */
+const char *vm_log_tag(void);
+
 int page_eviction(frame_table_t *frame_table, swap_hash_t *swap, int32_t min_pages_threshold);
 pte_t *page_request(pcb_t *pcb, frame_table_t *frame_table, swap_hash_t *swap, int vpn);
 void free_pages(frame_table_t *frame_table, swap_hash_t *swap, pcb_t *pcb);

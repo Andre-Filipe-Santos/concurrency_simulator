@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "msg.h"
+#include "sync.h"
 
 /* Nomes aceites em --sched. A ordem tem de coincidir com o enum sched_algo_en. */
 static const char *SCHED_NAMES[] = {"FIFO", "RR", "MLFQ", NULL};
@@ -20,7 +21,10 @@ static sched_algo_en sched_algo = SCHED_ALGO_FIFO;
  * acedidas por duas threads ao mesmo tempo.
  */
 int sched_idle_cores = 0;   // nº de core_worker bloqueados à espera de trabalho
-static int sched_core = 0;  // core que está a chamar o escalonador (só para os printf)
+
+/* As mensagens do escalonador saem por sim_log() (sync.h). O core que tomou a
+ * decisão aparece na coluna da thread (ex.: "CORE 1 tid=145"), porque é sempre a
+ * thread desse core que chama o escalonador. */
 
 int set_sched_algo(const char *name) {
     for (int i = 0; SCHED_NAMES[i] != NULL; i++) {
@@ -71,8 +75,9 @@ int sched_fifo(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
     if (*cpu_task) {
         (*cpu_task)->ellapsed_time_ms += TICKS_MS;
         if ((*cpu_task)->ellapsed_time_ms >= (*cpu_task)->time_ms) {
-            printf("[FIFO] t=%u ms CORE %d: PID %d finished its burst (%u ms)\n",
-                   current_time_ms, sched_core, (*cpu_task)->pid, (*cpu_task)->time_ms);
+            sim_log(current_time_ms, "SCHED FIFO",
+                    "PID %d finished its CPU burst (%u/%u ms) -> leaves the CPU",
+                    (*cpu_task)->pid, (*cpu_task)->ellapsed_time_ms, (*cpu_task)->time_ms);
             finish_burst(current_time_ms, cq, *cpu_task);
             *cpu_task = NULL;
         }
@@ -82,8 +87,10 @@ int sched_fifo(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
         *cpu_task = dequeue_pcb(rq);
         if (*cpu_task) {
             (*cpu_task)->slice_start_ms = current_time_ms;
-            printf("[FIFO] t=%u ms CORE %d: dispatch PID %d (burst %u ms, %zd still in ready queue)\n",
-                   current_time_ms, sched_core, (*cpu_task)->pid, (*cpu_task)->time_ms, rq->size);
+            sim_log(current_time_ms, "SCHED FIFO",
+                    "DISPATCH PID %d (head of the ready queue): CPU burst of %u ms, runs to the end"
+                    " (no preemption) | still waiting in ready queue: %zd",
+                    (*cpu_task)->pid, (*cpu_task)->time_ms, rq->size);
             return 1;
         }
     }
@@ -113,8 +120,10 @@ int sched_rr(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_tas
 
         if (task->ellapsed_time_ms >= task->time_ms) {
             // Passo 2a: o burst terminou dentro do time-slice.
-            printf("[RR] t=%u ms CORE %d: PID %d finished its burst (%u ms)\n",
-                   current_time_ms, sched_core, task->pid, task->time_ms);
+            sim_log(current_time_ms, "SCHED RR",
+                    "PID %d finished its CPU burst (%u/%u ms) after %u ms of its %d ms time slice"
+                    " -> leaves the CPU",
+                    task->pid, task->ellapsed_time_ms, task->time_ms, task->slice_used_ms, TIME_SLICE_MS);
             finish_burst(current_time_ms, cq, task);
             *cpu_task = NULL;
 
@@ -123,16 +132,18 @@ int sched_rr(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_tas
             if (rq->size == 0) {
                 // Não há mais ninguém à espera: o mesmo processo começa um novo
                 // time-slice (preemptá-lo só para o voltar a escolher seria inútil).
-                printf("[RR] t=%u ms CORE %d: PID %d time slice expired (%u/%u ms done), "
-                       "ready queue empty -> keeps the CPU\n",
-                       current_time_ms, sched_core, task->pid, task->ellapsed_time_ms, task->time_ms);
+                sim_log(current_time_ms, "SCHED RR",
+                        "PID %d used its whole %d ms time slice (burst %u/%u ms done); ready queue"
+                        " is empty -> keeps the CPU with a new time slice",
+                        task->pid, TIME_SLICE_MS, task->ellapsed_time_ms, task->time_ms);
                 task->slice_used_ms = 0;
                 task->slice_start_ms = current_time_ms;
             } else {
-                printf("[RR] t=%u ms CORE %d: PID %d time slice expired (%u/%u ms done) "
-                       "-> preempted, back to the tail of the ready queue\n",
-                       current_time_ms, sched_core, task->pid, task->ellapsed_time_ms, task->time_ms);
                 enqueue_pcb(rq, task);
+                sim_log(current_time_ms, "SCHED RR",
+                        "PREEMPT PID %d: used its whole %d ms time slice (burst %u/%u ms done)"
+                        " -> back to the TAIL of the ready queue (now %zd waiting)",
+                        task->pid, TIME_SLICE_MS, task->ellapsed_time_ms, task->time_ms, rq->size);
                 *cpu_task = NULL;
             }
         }
@@ -144,10 +155,10 @@ int sched_rr(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_tas
         if (task) {
             task->slice_start_ms = current_time_ms;
             task->slice_used_ms = 0;
-            printf("[RR] t=%u ms CORE %d: dispatch PID %d (%u/%u ms done, slice %d ms, "
-                   "%zd still in ready queue)\n",
-                   current_time_ms, sched_core, task->pid, task->ellapsed_time_ms, task->time_ms,
-                   TIME_SLICE_MS, rq->size);
+            sim_log(current_time_ms, "SCHED RR",
+                    "DISPATCH PID %d (head of the ready queue): burst %u/%u ms done, gets a %d ms"
+                    " time slice | still waiting in ready queue: %zd",
+                    task->pid, task->ellapsed_time_ms, task->time_ms, TIME_SLICE_MS, rq->size);
             *cpu_task = task;
             return 1;
         }
@@ -223,17 +234,23 @@ static int mlfq_highest_ready_level(void) {
     return -1;
 }
 
-/* Mostra as filas da prioridade mais alta para a mais baixa, como nos slides. */
-static void mlfq_print_queues(void) {
-    printf("[MLFQ]     queues:");
+/* Mostra as filas da prioridade mais alta para a mais baixa, como nos slides
+ * (a cabeça de cada fila é o PID mais à esquerda). A linha é escrita aos bocados
+ * (um printf por PID), por isso é escrita com o log_lock na mão: assim nenhuma
+ * outra thread escreve no meio dela. */
+static void mlfq_print_queues(uint32_t current_time_ms) {
+    Pthread_mutex_lock(&log_lock);
+    log_prefix(current_time_ms, "SCHED MLFQ");
+    printf("  waiting in the queues (highest priority first, head on the left):");
     for (int q = MLFQ_TOP; q >= MLFQ_BOTTOM; q--) {
-        printf("  Q%d(%ums)=[", q, mlfq_quantum_ms[q]);
+        printf("  Q%d(slice %u ms)=[", q, mlfq_quantum_ms[q]);
         for (queue_elem_t *e = mlfq_queues[q].head; e != NULL; e = e->next) {
             printf("%d%s", e->pcb->pid, e->next ? "," : "");
         }
         printf("]");
     }
     printf("\n");
+    Pthread_mutex_unlock(&log_lock);
 }
 
 int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_task) {
@@ -246,8 +263,10 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
     if (current_time_ms - mlfq_last_boost_ms >= MLFQ_BOOST_MS) {
         mlfq_last_boost_ms = current_time_ms;
         mlfq_boost_epoch++;
-        printf("[MLFQ] t=%u ms CORE %d: priority boost #%u -> all processes move to Q%d\n",
-               current_time_ms, sched_core, mlfq_boost_epoch, MLFQ_TOP);
+        sim_log(current_time_ms, "SCHED MLFQ",
+                "RULE 5: priority BOOST #%u (every S = %u ms) -> all processes move to the top"
+                " queue Q%d",
+                mlfq_boost_epoch, MLFQ_BOOST_MS, MLFQ_TOP);
         // Passar as filas de baixo para o fim da fila do topo (Q1 primeiro, depois Q0).
         for (int q = MLFQ_TOP - 1; q >= MLFQ_BOTTOM; q--) {
             while ((task = dequeue_pcb(&mlfq_queues[q])) != NULL) {
@@ -258,7 +277,7 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
         for (queue_elem_t *e = mlfq_queues[MLFQ_TOP].head; e != NULL; e = e->next) {
             mlfq_apply_boost(e->pcb);
         }
-        mlfq_print_queues();
+        mlfq_print_queues(current_time_ms);
     }
 
     // Passo 2: processos que chegaram à ready queue vão para a fila do seu nível
@@ -266,9 +285,10 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
     while ((task = dequeue_pcb(rq)) != NULL) {
         mlfq_apply_boost(task);
         enqueue_pcb(&mlfq_queues[task->mlfq_level], task);
-        printf("[MLFQ] t=%u ms CORE %d: PID %d ready -> Q%d (CPU used in this queue %u/%u ms)\n",
-               current_time_ms, sched_core, task->pid, task->mlfq_level,
-               task->mlfq_used_ms, mlfq_quantum_ms[task->mlfq_level]);
+        sim_log(current_time_ms, "SCHED MLFQ",
+                "PID %d is ready -> enters Q%d%s (CPU already used in Q%d: %u of %u ms)",
+                task->pid, task->mlfq_level, task->mlfq_level == MLFQ_TOP ? " = top queue" : "",
+                task->mlfq_level, task->mlfq_used_ms, mlfq_quantum_ms[task->mlfq_level]);
     }
 
     // Passo 3: contabilizar o tick do processo que está neste core.
@@ -280,8 +300,9 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
             mlfq_apply_boost(task);
             task->slice_used_ms = 0;
             task->slice_start_ms = current_time_ms;
-            printf("[MLFQ] t=%u ms CORE %d: PID %d (on the CPU) boosted to Q%d\n",
-                   current_time_ms, sched_core, task->pid, MLFQ_TOP);
+            sim_log(current_time_ms, "SCHED MLFQ",
+                    "RULE 5: PID %d is on this CPU -> boosted to Q%d, starts a new time slice",
+                    task->pid, MLFQ_TOP);
         }
         int level = task->mlfq_level;
         task->ellapsed_time_ms += TICKS_MS;   // progresso do burst
@@ -298,15 +319,18 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
         if (demote) {
             task->mlfq_level = level - 1;
             task->mlfq_used_ms = 0;   // na nova fila começa a somar do zero
-            printf("[MLFQ] t=%u ms CORE %d: PID %d used a %u ms time slice in Q%d -> demoted to Q%d\n",
-                   current_time_ms, sched_core, task->pid, mlfq_quantum_ms[level], level, level - 1);
+            sim_log(current_time_ms, "SCHED MLFQ",
+                    "RULE 4: PID %d used up the %u ms time slice of Q%d (CPU summed over its"
+                    " bursts) -> DEMOTED to Q%d",
+                    task->pid, mlfq_quantum_ms[level], level, level - 1);
         }
 
         if (finished) {
-            printf("[MLFQ] t=%u ms CORE %d: PID %d finished its burst (%u ms), stays in Q%d "
-                   "(CPU used in this queue %u/%u ms)\n",
-                   current_time_ms, sched_core, task->pid, task->time_ms, task->mlfq_level,
-                   task->mlfq_used_ms, mlfq_quantum_ms[task->mlfq_level]);
+            sim_log(current_time_ms, "SCHED MLFQ",
+                    "PID %d finished its CPU burst (%u/%u ms) -> leaves the CPU, stays in Q%d"
+                    " (CPU used in Q%d: %u of %u ms)",
+                    task->pid, task->ellapsed_time_ms, task->time_ms, task->mlfq_level,
+                    task->mlfq_level, task->mlfq_used_ms, mlfq_quantum_ms[task->mlfq_level]);
             finish_burst(current_time_ms, cq, task);
             *cpu_task = NULL;
 
@@ -320,16 +344,18 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
             // ao próximo. Se não houver mais ninguém pronto, continua a correr com um
             // time slice novo (todas as filas acima estão vazias).
             if (mlfq_highest_ready_level() == -1) {
-                printf("[MLFQ] t=%u ms CORE %d: PID %d time slice (%u ms) expired in Q%d, no one else "
-                       "ready -> keeps the CPU\n",
-                       current_time_ms, sched_core, task->pid, mlfq_quantum_ms[level], level);
+                sim_log(current_time_ms, "SCHED MLFQ",
+                        "RULE 2: PID %d used its %u ms time slice in Q%d; no other process is"
+                        " ready -> keeps the CPU with a new time slice",
+                        task->pid, mlfq_quantum_ms[level], level);
                 task->slice_used_ms = 0;
                 task->slice_start_ms = current_time_ms;
             } else {
-                printf("[MLFQ] t=%u ms CORE %d: PID %d time slice (%u ms) expired in Q%d -> round-robin, "
-                       "back to the tail of Q%d\n",
-                       current_time_ms, sched_core, task->pid, mlfq_quantum_ms[level], level, level);
                 enqueue_pcb(&mlfq_queues[level], task);
+                sim_log(current_time_ms, "SCHED MLFQ",
+                        "RULE 2: PREEMPT PID %d: used its %u ms time slice in Q%d -> round-robin,"
+                        " back to the TAIL of Q%d",
+                        task->pid, mlfq_quantum_ms[level], level, level);
                 *cpu_task = NULL;
             }
         }
@@ -344,8 +370,10 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
     if (task && sched_idle_cores == 0) {
         int high = mlfq_highest_ready_level();
         if (high != -1 && high > task->mlfq_level) {
-            printf("[MLFQ] t=%u ms CORE %d: PID %d (Q%d) preempted by a process in Q%d\n",
-                   current_time_ms, sched_core, task->pid, task->mlfq_level, high);
+            sim_log(current_time_ms, "SCHED MLFQ",
+                    "RULE 1: PREEMPT PID %d (Q%d): a process in Q%d (higher priority) is waiting"
+                    " and no core is idle -> PID %d back to the tail of Q%d",
+                    task->pid, task->mlfq_level, high, task->pid, task->mlfq_level);
             enqueue_pcb(&mlfq_queues[task->mlfq_level], task);
             *cpu_task = NULL;
         }
@@ -358,11 +386,12 @@ int sched_mlfq(uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_t
             task = dequeue_pcb(&mlfq_queues[high]);
             task->slice_start_ms = current_time_ms;
             task->slice_used_ms = 0;
-            printf("[MLFQ] t=%u ms CORE %d: dispatch PID %d from Q%d (burst %u/%u ms done, "
-                   "CPU used in this queue %u/%u ms)\n",
-                   current_time_ms, sched_core, task->pid, high, task->ellapsed_time_ms, task->time_ms,
-                   task->mlfq_used_ms, mlfq_quantum_ms[high]);
-            mlfq_print_queues();
+            sim_log(current_time_ms, "SCHED MLFQ",
+                    "DISPATCH PID %d from Q%d (highest non-empty queue): burst %u/%u ms done,"
+                    " CPU used in Q%d: %u of %u ms",
+                    task->pid, high, task->ellapsed_time_ms, task->time_ms,
+                    high, task->mlfq_used_ms, mlfq_quantum_ms[high]);
+            mlfq_print_queues(current_time_ms);
             *cpu_task = task;
             return 1;
         }
@@ -382,7 +411,7 @@ int sched_ready_count(queue_t *rq) {
 }
 
 int scheduler(int core_id, uint32_t current_time_ms, queue_t *rq, queue_t *cq, pcb_t **cpu_task) {
-    sched_core = core_id;
+    (void) core_id;  // o core aparece no log pelo nome da thread (ver sim_log)
     switch (sched_algo) {
         case SCHED_ALGO_FIFO: return sched_fifo(current_time_ms, rq, cq, cpu_task);
         case SCHED_ALGO_RR:   return sched_rr(current_time_ms, rq, cq, cpu_task);

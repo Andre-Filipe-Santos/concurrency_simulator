@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <sys/errno.h>
 #include <pthread.h>
-#include <stdatomic.h>
 
 #include "scheduler.h"
 #include "virtmem.h"
@@ -13,12 +12,25 @@
 #include "queue.h"
 #include "sync.h"
 
-// Passa a 0 quando o main recebe SIGINT (Ctrl-C) ou SIGTERM (ver o fim do main).
-// Todas as threads o consultam no seu ciclo para saberem quando terminar.
-// É atómica (C11) porque é escrita pelo main e lida por várias threads ao mesmo
-// tempo; um int normal seria um data race. As threads que estão a dormir numa
-// variável de condição não a veem mudar sozinhas: o main acorda-as com broadcast.
-static atomic_int keep_running = 1;
+// ---- Terminação (Ctrl-C = SIGINT, kill = SIGTERM) -----------------------------
+// Como no código base: o handler do sinal só põe keep_running a 0. Só o main lê
+// esta variável (no ciclo em que espera pelo fim, ver o fim do main).
+static volatile sig_atomic_t keep_running = 1;
+
+void handle_signal(int sig) {
+    (void) sig;
+    keep_running = 0;
+}
+
+// Pedido de terminação para cada tipo de thread. Cada flag é protegida pelo lock
+// que essa thread já usa no seu ciclo, e é mudada pelo main com esse lock na mão,
+// seguida de broadcast na variável de condição respetiva — o mesmo padrão do
+// livro para "done" + variável de condição (OSTEP cap. 30, Fig. 30.3, thr_exit /
+// thr_join): a thread lê a flag com o lock na mão, por isso não perde o aviso.
+static int cores_stop = 0;     // protegida pelo ready_lock   (core_worker)
+static int block_stop = 0;     // protegida pelo blocked_lock (block_worker)
+static int command_stop = 0;   // protegida pelo command_lock (command_worker)
+
 
 int parse_uint_arg(const char *name, const char *val, int min, int *out) {
     char *endptr;
@@ -35,6 +47,12 @@ int parse_uint_arg(const char *name, const char *val, int min, int *out) {
 // Número máximo de cores aceite pelo simulador.
 // Evita valores absurdos (ex: --cores 100000 criaria 100000 threads).
 #define MAX_CORES 16
+
+// Nomes das threads core_worker no log (ver thread_set_name em sync.h).
+static const char *core_names[MAX_CORES] = {
+    "CORE 0", "CORE 1", "CORE 2",  "CORE 3",  "CORE 4",  "CORE 5",  "CORE 6",  "CORE 7",
+    "CORE 8", "CORE 9", "CORE 10", "CORE 11", "CORE 12", "CORE 13", "CORE 14", "CORE 15"
+};
 
 /**
  * Lê os argumentos da linha de comandos e preenche as variáveis de configuração.
@@ -112,6 +130,20 @@ int parse_args(int argc, char *argv[], int *vpages, int *pframes, int *threshold
  */
 void handle_pages(pcb_t *task, frame_table_t *frame_table, swap_hash_t *swap,
                   int threshold) {
+    // Resumo dos acessos deste burst numa só linha: "VPN 2 (R), VPN 1 (W)".
+    // R = leitura, W = escrita (número negativo no ficheiro de input).
+    // A linha é escrita aos bocados (um printf por página), por isso é escrita com
+    // o log_lock na mão: assim nenhuma outra thread escreve no meio dela.
+    Pthread_mutex_lock(&log_lock);
+    log_prefix(now_ms(), vm_log_tag());
+    printf("PID %d accesses %u page(s):", task->pid, task->requested_pages.count);
+    for (uint32_t i = 0; i < task->requested_pages.count; i++) {
+        int v = task->requested_pages.ids[i];
+        printf("%s VPN %d (%c)", i ? "," : "", v < 0 ? -v : v, v < 0 ? 'W' : 'R');
+    }
+    printf("\n");
+    Pthread_mutex_unlock(&log_lock);
+
     for (uint32_t i = 0; i < task->requested_pages.count; i++) {
         int vpn = task->requested_pages.ids[i];
         int is_write = 0;
@@ -126,7 +158,12 @@ void handle_pages(pcb_t *task, frame_table_t *frame_table, swap_hash_t *swap,
         pte->present = 1;
         pte->referenced = 1;
         pte->last_accessed = now_ms();
-        if (is_write) pte->dirty = 1;
+        if (is_write) {
+            pte->dirty = 1;
+            sim_log(now_ms(), vm_log_tag(),
+                    "  PID %d writes VPN %d -> page marked DIRTY (must go to swap if evicted)",
+                    task->pid, vpn);
+        }
     }
 }
 
@@ -179,25 +216,32 @@ void *core_worker(void *arg) {
     pcb_t *cpu_task = NULL;   // processo que está neste core (só esta thread lhe mexe)
     queue_t done = {0};       // bursts terminados neste tick (fila local, sem lock)
 
-    printf("[CORE %d tid=%ld] core_worker thread started\n", core, thread_tid());
+    thread_set_name(core_names[core]);
+    sim_log(now_ms(), "THREAD", "core_worker thread started (simulates CORE %d)", core);
 
-    while (keep_running) {
+    while (1) {
         // Passo 1: a ready_queue e o escalonador são partilhados por todos os cores.
         Pthread_mutex_lock(&ready_lock);
 
         // Esperar por trabalho. Usa-se "while" e não "if" porque:
         //  - outro core pode ter ficado com o processo antes de este acordar;
         //  - pode haver acordares espúrios (spurious wakeups) do pthread_cond_wait.
-        while (keep_running && cpu_task == NULL && sched_ready_count(&sim->ready_queue) == 0) {
+        // cores_stop é lida aqui, com o ready_lock na mão (ver o início do ficheiro).
+        while (!cores_stop && cpu_task == NULL && sched_ready_count(&sim->ready_queue) == 0) {
             sched_idle_cores++;
-            printf("[CORE %d tid=%ld] t=%u ms: idle, waiting on ready_cond\n",
-                   core, thread_tid(), now_ms());
+            sim_log(now_ms(), "SYNC",
+                    "CORE %d idle: no process ready -> sleeps on ready_cond (idle cores: %d)",
+                    core, sched_idle_cores);
             // Liberta o ready_lock e adormece; quando acorda, já tem o lock outra vez.
             Pthread_cond_wait(&ready_cond, &ready_lock);
             sched_idle_cores--;
-            printf("[CORE %d tid=%ld] t=%u ms: woken up\n", core, thread_tid(), now_ms());
+            if (!cores_stop) {
+                sim_log(now_ms(), "SYNC",
+                        "CORE %d woken up on ready_cond (ready processes: %d, idle cores left: %d)",
+                        core, sched_ready_count(&sim->ready_queue), sched_idle_cores);
+            }
         }
-        if (!keep_running) {
+        if (cores_stop) {
             Pthread_mutex_unlock(&ready_lock);
             break;
         }
@@ -209,6 +253,8 @@ void *core_worker(void *arg) {
         // Se ainda houver processos prontos e cores livres (ex.: este core preemptou
         // um processo no RR), acorda mais um core para não ficar trabalho parado.
         if (sched_idle_cores > 0 && sched_ready_count(&sim->ready_queue) > 0) {
+            sim_log(now, "SYNC", "%d process(es) still ready and %d core(s) idle -> signal ready_cond",
+                    sched_ready_count(&sim->ready_queue), sched_idle_cores);
             Pthread_cond_signal(&ready_cond);
         }
         Pthread_mutex_unlock(&ready_lock);
@@ -222,6 +268,8 @@ void *core_worker(void *arg) {
             for (queue_elem_t *e = done.head; e != NULL; e = e->next) {
                 send_done(e->pcb, now);
                 e->pcb->status = TASK_COMMAND;
+                sim_log(now, "CMD", "DONE sent to PID %d (CPU burst over) -> command_queue,"
+                        " waits for its next request", e->pcb->pid);
             }
             Pthread_mutex_lock(&command_lock);
             pcb_t *p;
@@ -238,8 +286,6 @@ void *core_worker(void *arg) {
         // com os de outro).
         if (placed && cpu_task) {
             Pthread_mutex_lock(&vm_lock);
-            printf("[CORE %d tid=%ld] t=%u ms: serving %u page(s) of PID %d\n",
-                   core, thread_tid(), now_ms(), cpu_task->requested_pages.count, cpu_task->pid);
             handle_pages(cpu_task, sim->frame_table, &sim->swap, sim->threshold);
             Pthread_mutex_unlock(&vm_lock);
         }
@@ -248,7 +294,7 @@ void *core_worker(void *arg) {
         usleep(TICKS_MS * 1000);
     }
 
-    printf("[CORE %d tid=%ld] core_worker thread finished\n", core, thread_tid());
+    sim_log(now_ms(), "THREAD", "core_worker thread finished (CORE %d)", core);
     return NULL;
 }
 
@@ -260,13 +306,21 @@ void *core_worker(void *arg) {
  */
 void *command_worker(void *arg) {
     sim_t *sim = (sim_t *) arg;
-    printf("[COMMAND_WORKER tid=%ld] command_worker thread started\n", thread_tid());
-    while (keep_running) {
+    thread_set_name("COMMAND");
+    sim_log(now_ms(), "THREAD", "command_worker thread started (accepts applications, reads"
+            " RUN/BLOCK requests every %d ms)", TICKS_MS);
+    while (1) {
+        // command_stop é lida com o command_lock na mão (ver o início do ficheiro).
+        Pthread_mutex_lock(&command_lock);
+        int stop = command_stop;
+        Pthread_mutex_unlock(&command_lock);
+        if (stop) break;
+
         check_new_commands(&sim->command_queue, &sim->blocked_queue, &sim->ready_queue,
                            sim->server_fd, now_ms(), sim->frame_table, &sim->swap);
         usleep(TICKS_MS * 1000);
     }
-    printf("[COMMAND_WORKER tid=%ld] command_worker thread finished\n", thread_tid());
+    sim_log(now_ms(), "THREAD", "command_worker thread finished");
     return NULL;
 }
 
@@ -279,20 +333,29 @@ void *command_worker(void *arg) {
  */
 void *block_worker(void *arg) {
     sim_t *sim = (sim_t *) arg;
-    printf("[BLOCK_WORKER tid=%ld] block_worker thread started\n", thread_tid());
-    while (keep_running) {
+    thread_set_name("BLOCK");
+    sim_log(now_ms(), "THREAD", "block_worker thread started (counts down the I/O of blocked"
+            " processes)");
+    while (1) {
         Pthread_mutex_lock(&blocked_lock);
-        while (keep_running && sim->blocked_queue.size == 0) {
+        // block_stop é lida aqui, com o blocked_lock na mão (ver o início do ficheiro).
+        while (!block_stop && sim->blocked_queue.size == 0) {
+            sim_log(now_ms(), "SYNC", "blocked_queue empty -> block_worker sleeps on blocked_cond");
             Pthread_cond_wait(&blocked_cond, &blocked_lock);
+            if (!block_stop) {
+                sim_log(now_ms(), "SYNC", "block_worker woken up on blocked_cond (blocked"
+                        " processes: %zd)", sim->blocked_queue.size);
+            }
         }
+        int stop = block_stop;
         Pthread_mutex_unlock(&blocked_lock);
-        if (!keep_running) break;
+        if (stop) break;
 
         // check_blocked_queue obtém ela própria o blocked_lock e o command_lock.
         check_blocked_queue(&sim->blocked_queue, &sim->command_queue, now_ms());
         usleep(TICKS_MS * 1000);
     }
-    printf("[BLOCK_WORKER tid=%ld] block_worker thread finished\n", thread_tid());
+    sim_log(now_ms(), "THREAD", "block_worker thread finished");
     return NULL;
 }
 
@@ -306,28 +369,34 @@ int main(int argc, char *argv[]) {
     if (res > 0) return EXIT_SUCCESS;
     if (res < 0) return EXIT_FAILURE;
 
-    // ---- Sinais (Ctrl-C = SIGINT, kill = SIGTERM) -------------------------
-    // Num programa com threads, um sinal pode ser entregue a qualquer thread. Em vez
-    // de um handler que muda uma flag (e de o main ficar num ciclo a verificá-la),
-    // bloqueiam-se aqui estes sinais. As threads criadas a seguir herdam esta
-    // máscara, por isso nenhuma é interrompida por eles; no fim, o main espera por
-    // eles de forma síncrona com sigwait() (dorme, sem gastar CPU).
-    sigset_t stop_signals;
-    sigemptyset(&stop_signals);
-    sigaddset(&stop_signals, SIGINT);
-    sigaddset(&stop_signals, SIGTERM);
-    if (pthread_sigmask(SIG_BLOCK, &stop_signals, NULL) != 0) {
-        fprintf(stderr, "pthread_sigmask failed\n");
-        return EXIT_FAILURE;
-    }
+    // ---- Sinais (Ctrl-C = SIGINT, kill = SIGTERM), como no código base ----
+    signal(SIGINT, handle_signal);
+    signal(SIGTERM, handle_signal);
 
-    printf("OSSIM: scheduler=%s, eviction=%s, vpages=%d, pframes=%d, threshold=%d, cores=%d\n",
-           get_sched_algo_str(), get_eviction_algo_str(), num_vpages, num_pframes, min_pages_threshold, num_cores);
+    // Cabeçalho com a configuração da simulação (fica no início do log, para se
+    // saber com que parâmetros foi obtido o resto do output).
+    printf("==========================================================================\n");
+    printf(" OSSIM - concurrent scheduler + virtual memory simulator (TP3)\n");
+    printf("--------------------------------------------------------------------------\n");
     if (strcmp(get_sched_algo_str(), "MLFQ") == 0) {
         // Parâmetros do MLFQ (defines em scheduler.h), para ficarem registados no log.
-        printf("OSSIM: MLFQ time slices Q2=%u ms, Q1=%u ms, Q0=%u ms; boost period S (rule 5) = %u ms\n",
+        printf(" scheduler    : MLFQ  - %d queues, Q%d = highest priority\n", MLFQ_LEVELS, MLFQ_TOP);
+        printf("                time slices Q2 = %u ms, Q1 = %u ms, Q0 = %u ms;"
+               " boost period S (rule 5) = %u ms\n",
                MLFQ_TIME_SLICE_Q2_MS, MLFQ_TIME_SLICE_Q1_MS, MLFQ_TIME_SLICE_Q0_MS, MLFQ_BOOST_MS);
+    } else if (strcmp(get_sched_algo_str(), "RR") == 0) {
+        printf(" scheduler    : RR    - preemptive, time slice = %d ms\n", TIME_SLICE_MS);
+    } else {
+        printf(" scheduler    : FIFO  - non-preemptive, each burst runs to the end\n");
     }
+    printf(" page replace : %-5s - %d virtual pages per process, %d physical frames,\n"
+           "                keeps at least %d free frame(s) before each access\n",
+           get_eviction_algo_str(), num_vpages, num_pframes, min_pages_threshold);
+    printf(" cores        : %d (one core_worker thread per core); tick = %d ms\n",
+           num_cores, TICKS_MS);
+    printf("--------------------------------------------------------------------------\n");
+    printf(" log columns  : [simulator time] [thread  tid=kernel TID] ORIGIN | event\n");
+    printf("==========================================================================\n");
 
     // Estado partilhado por todas as threads (filas a zero = filas vazias).
     sim_t sim = {0};
@@ -345,21 +414,23 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Failed to set up server socket\n");
         return EXIT_FAILURE;
     }
-    printf("Scheduler server listening on %s...\n", SOCKET_PATH);
     reset_time();
 
     // ---- Inicialização da sincronização -----------------------------------
     // Os locks e as variáveis de condição têm de estar inicializados antes de
-    // qualquer thread os usar (pthread_mutex_init / pthread_cond_init, sync.c).
+    // qualquer thread os usar (pthread_mutex_init / pthread_cond_init, sync.c),
+    // incluindo o log_lock, usado por todas as mensagens sim_log.
     sync_init();
+    thread_set_name("MAIN");
+    sim_log(now_ms(), "SIM", "server listening on %s (waiting for applications)", SOCKET_PATH);
 
     // ---- Lançamento das threads ----------------------------------------
     // O main (thread inicial, tid = pid do processo) cria:
     //   - 1 command_worker, 1 block_worker e num_cores core_worker.
     // Todas as threads partilham o mesmo espaço de endereçamento, por isso basta
     // passar-lhes um ponteiro para "sim" (e, aos cores, o número do core).
-    printf("[MAIN tid=%ld] creating 1 command_worker, 1 block_worker and %d core_worker thread(s)\n",
-           thread_tid(), num_cores);
+    sim_log(now_ms(), "THREAD", "main creates 1 command_worker, 1 block_worker and %d"
+            " core_worker thread(s) with pthread_create", num_cores);
 
     pthread_t command_thread, block_thread;
     pthread_t core_threads[MAX_CORES];
@@ -379,25 +450,32 @@ int main(int argc, char *argv[]) {
         Pthread_create(&core_threads[i], NULL, core_worker, &core_args[i]);
     }
 
-    // ---- O main dorme até chegar SIGINT ou SIGTERM ------------------------
-    int sig;
-    if (sigwait(&stop_signals, &sig) != 0) {
-        fprintf(stderr, "sigwait failed\n");
+    // ---- O main espera até chegar SIGINT ou SIGTERM ------------------------
+    // Como no ciclo principal do código base: verifica keep_running uma vez por
+    // tick e dorme entre verificações (usleep), por isso quase não gasta CPU.
+    while (keep_running) {
+        usleep(TICKS_MS * 1000);
     }
-    printf("\n[MAIN tid=%ld] received signal %d (%s) — stopping scheduler...\n",
-           thread_tid(), sig, sig == SIGINT ? "SIGINT" : "SIGTERM");
-    atomic_store(&keep_running, 0);
+    sim_log(now_ms(), "SIM", "main received SIGINT/SIGTERM -> stopping the simulator");
 
     // ---- Terminação ordenada --------------------------------------------
-    // As threads que estão bloqueadas em pthread_cond_wait não veem keep_running
-    // a mudar sozinhas: é preciso acordá-las com broadcast (a todas, não só a uma).
-    printf("[MAIN tid=%ld] stopping threads...\n", thread_tid());
+    // Para cada tipo de thread: pôr a sua flag de terminação a 1 com o lock que a
+    // protege na mão e acordar com broadcast (a todas, não só a uma) as que estão
+    // a dormir na variável de condição — sem isso não veriam a flag mudar
+    // (padrão do livro, cap. 30, Fig. 30.3).
+    sim_log(now_ms(), "SYNC", "stop flags = 1 -> broadcast ready_cond and blocked_cond"
+            " (wakes every sleeping thread so it can exit)");
     Pthread_mutex_lock(&ready_lock);
+    cores_stop = 1;
     Pthread_cond_broadcast(&ready_cond);
     Pthread_mutex_unlock(&ready_lock);
     Pthread_mutex_lock(&blocked_lock);
+    block_stop = 1;
     Pthread_cond_broadcast(&blocked_cond);
     Pthread_mutex_unlock(&blocked_lock);
+    Pthread_mutex_lock(&command_lock);
+    command_stop = 1;
+    Pthread_mutex_unlock(&command_lock);
 
     // Esperar que cada thread termine (pthread_join), antes de libertar o que elas usam.
     Pthread_join(command_thread, NULL);
@@ -405,14 +483,16 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < num_cores; i++) {
         Pthread_join(core_threads[i], NULL);
     }
+    sim_log(now_ms(), "THREAD", "main joined all %d thread(s) (pthread_join)", num_cores + 2);
 
-    // Todas as threads terminaram: já ninguém usa os locks, podem ser destruídos.
-    sync_destroy();
-
-    printf("[Scheduler] Cleaning up and shutting down...\n");
+    sim_log(now_ms(), "SIM", "cleaning up (socket, swap) and shutting down");
     close(sim.server_fd);
     unlink(SOCKET_PATH);
     destroy_swap(&sim.swap);
-    printf("[Scheduler] Shutdown complete.\n");
+    sim_log(now_ms(), "SIM", "Shutdown complete.");
+
+    // Todas as threads terminaram e já não há mais mensagens: já ninguém usa os
+    // locks, podem ser destruídos.
+    sync_destroy();
     return 0;
 }
