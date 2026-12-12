@@ -1,0 +1,26 @@
+# ---------------------------------------------------------------------------
+# CENARIO COMPLETO (5 aplicacoes em simultaneo: cpu_A, cpu_B, cpu_C,
+# interativo_D, memoria_E). Serve para TODAS as combinacoes --sched x --vm.
+# Parametros recomendados do simulador:
+#   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
+# Lancar: ./script_completo.sh (simulador noutro terminal) ou
+#         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
+# Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]
+#          (pagina negativa = escrita -> fica dirty; positiva = leitura)
+# ---------------------------------------------------------------------------
+# APLICACAO A - CPU-bound: 5 bursts de 1500 ms de CPU (50 ms de E/S entre eles).
+#  FIFO : cada burst corre ate ao fim sem ser interrompido; os outros esperam
+#         na ready queue (ver "still waiting in ready queue").
+#  RR   : 1500 ms > time slice de 500 ms -> e preemptado (PREEMPT) e volta ao
+#         fim da ready queue; precisa de 3 time slices por burst.
+#  MLFQ : esgota o time slice de Q2 (250 ms) e de Q1 (500 ms) -> desce ate Q0
+#         (RULE 4); em Q0 faz round-robin com slices de 1000 ms (RULE 2); e
+#         preemptado quando a aplicacao D (prioridade mais alta) volta da E/S e
+#         nao ha cores livres (RULE 1); sobe a Q2 nos boosts (RULE 5, de 5 em 5 s).
+#  VM   : poucas paginas (1-4) com escritas (-3, -2, -4): quando sao despejadas
+#         estao dirty -> SWAP-OUT.
+1500,50,0,[1,2,-3]
+1500,50,0,[1,-2,4]
+1500,50,0,[1,3,-4]
+1500,50,0,[2,-1,3]
+1500,50,0,[4,1,-2]

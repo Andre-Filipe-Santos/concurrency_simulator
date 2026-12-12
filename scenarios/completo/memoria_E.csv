@@ -1,0 +1,40 @@
+# ---------------------------------------------------------------------------
+# CENARIO COMPLETO (5 aplicacoes em simultaneo: cpu_A, cpu_B, cpu_C,
+# interativo_D, memoria_E). Serve para TODAS as combinacoes --sched x --vm.
+# Parametros recomendados do simulador:
+#   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
+# Lancar: ./script_completo.sh (simulador noutro terminal) ou
+#         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
+# Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]
+#          (pagina negativa = escrita -> fica dirty; positiva = leitura)
+# ---------------------------------------------------------------------------
+# APLICACAO E - memoria: 15 bursts de 200 ms de CPU + 200 ms de E/S, 3 acessos
+# por burst com padrao 80-20: as paginas "quentes" 1 e 2 sao usadas em todos os
+# bursts; as "frias" 3-8 so de vez em quando.
+#  VM: com 12 frames (10 ocupadas antes de cada acesso) e 5 processos ha
+#      pressao de memoria -> EVICT em todos os algoritmos:
+#   - LRU mantem as paginas quentes (acesso recente) e despeja as frias;
+#   - FIFO despeja pela ordem de carregamento, mesmo as quentes;
+#   - NRU usa o use bit (limpo de 500 em 500 ms, "periodic reset");
+#   - CLOCK da segunda oportunidade as paginas com use bit = 1;
+#   - RANDOM escolhe ao acaso (rand() mostrado no log).
+#  Paginas despejadas e voltadas a usar -> SWAP-IN. Uma pagina que voltou do
+#  swap e so foi lida esta limpa: se for despejada outra vez -> CLEAN (sem
+#  swap-out). As escritas (-2, -1, ...) voltam a marca-la DIRTY.
+#  Escalonamento: bursts de 200 ms -> no RR nunca esgota o slice; no MLFQ desce
+#  de fila pela soma do CPU entre bursts (RULE 4).
+200,200,0,[1,2,5]
+200,200,0,[1,-2,6]
+200,200,0,[2,1,7]
+200,200,0,[1,2,-3]
+200,200,0,[-1,2,8]
+200,200,0,[2,1,4]
+200,200,0,[1,2,-5]
+200,200,0,[2,-1,6]
+200,200,0,[1,2,3]
+200,200,0,[2,1,-7]
+200,200,0,[1,-2,8]
+200,200,0,[2,1,4]
+200,200,0,[1,2,5]
+200,200,0,[-2,1,6]
+200,200,0,[1,2,3]

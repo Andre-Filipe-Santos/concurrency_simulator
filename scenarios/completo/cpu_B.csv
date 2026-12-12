@@ -1,0 +1,21 @@
+# ---------------------------------------------------------------------------
+# CENARIO COMPLETO (5 aplicacoes em simultaneo: cpu_A, cpu_B, cpu_C,
+# interativo_D, memoria_E). Serve para TODAS as combinacoes --sched x --vm.
+# Parametros recomendados do simulador:
+#   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
+# Lancar: ./script_completo.sh (simulador noutro terminal) ou
+#         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
+# Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]
+#          (pagina negativa = escrita -> fica dirty; positiva = leitura)
+# ---------------------------------------------------------------------------
+# APLICACAO B - CPU-bound: 6 bursts de 1200 ms (50 ms de E/S entre eles).
+#  Igual em funcao a A, com bursts de outra duracao, para haver sempre mais
+#  processos CPU-bound do que cores (2) -> ha fila de espera em todos os
+#  escalonadores, preempcoes no RR e contencao em Q0 no MLFQ (RULE 2).
+#  VM: paginas 1-4, metade com escrita.
+1200,50,0,[1,-2]
+1200,50,0,[2,3]
+1200,50,0,[1,-3]
+1200,50,0,[2,4]
+1200,50,0,[-4,1]
+1200,50,0,[3,2]

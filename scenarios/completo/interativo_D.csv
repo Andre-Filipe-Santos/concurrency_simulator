@@ -1,0 +1,39 @@
+# ---------------------------------------------------------------------------
+# CENARIO COMPLETO (5 aplicacoes em simultaneo: cpu_A, cpu_B, cpu_C,
+# interativo_D, memoria_E). Serve para TODAS as combinacoes --sched x --vm.
+# Parametros recomendados do simulador:
+#   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
+# Lancar: ./script_completo.sh (simulador noutro terminal) ou
+#         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
+# Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]
+#          (pagina negativa = escrita -> fica dirty; positiva = leitura)
+# ---------------------------------------------------------------------------
+# APLICACAO D - interativa: 20 bursts curtos (100 ms de CPU) seguidos de 300 ms de E/S.
+#  FIFO/RR: quando volta da E/S espera atras dos CPU-bound (tempo de resposta
+#           mau no FIFO; no RR espera no maximo alguns time slices).
+#  MLFQ : volta da E/S numa fila mais alta do que os CPU-bound -> preempta-os
+#         (RULE 1). Como o tempo de CPU numa fila se SOMA entre bursts (mesmo com
+#         E/S pelo meio), ao fim de 3 bursts (300 >= 250 ms) desce de Q2 para Q1
+#         e mais tarde para Q0 (RULE 4, a regra que impede "enganar" o
+#         escalonador); os boosts (RULE 5) devolvem-na a Q2.
+#  VM   : poucas paginas (1-4), lidas e escritas com frequencia -> muitos HIT.
+100,300,0,[1,2]
+100,300,0,[1,-2]
+100,300,0,[3,1]
+100,300,0,[2,-1]
+100,300,0,[1,4]
+100,300,0,[2,3]
+100,300,0,[-1,2]
+100,300,0,[4,1]
+100,300,0,[2,-3]
+100,300,0,[1,2]
+100,300,0,[3,-1]
+100,300,0,[2,4]
+100,300,0,[1,-2]
+100,300,0,[3,1]
+100,300,0,[2,1]
+100,300,0,[-4,2]
+100,300,0,[1,3]
+100,300,0,[2,-1]
+100,300,0,[1,2]
+100,300,0,[4,1]
