@@ -1,6 +1,7 @@
 #ifndef QUEUE_H
 #define QUEUE_H
 #include <stdint.h>
+#include <pthread.h>
 
 #define MAX_CLIENTS 128
 
@@ -22,6 +23,13 @@ typedef struct queue_st  {
     queue_elem_t* tail;
     ssize_t size;
 } queue_t;
+
+// TP3: locks e variáveis de condição (definidos em ossim.c), usados também em queue.c.
+extern pthread_mutex_t ready_lock;
+extern pthread_mutex_t blocked_lock;
+extern pthread_mutex_t vm_lock;
+extern pthread_cond_t ready_cond;
+extern pthread_cond_t blocked_cond;
 
 uint32_t now_ms(void);
 void reset_time(void);

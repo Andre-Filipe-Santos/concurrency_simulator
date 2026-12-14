@@ -12,7 +12,7 @@
 # APLICACAO A - CPU-bound: 5 bursts de 1500 ms de CPU (50 ms de E/S entre eles).
 #  FIFO : cada burst corre ate ao fim sem ser interrompido; os outros esperam
 #         na ready queue (ver "still waiting in ready queue").
-#  RR   : 1500 ms > time slice de 500 ms -> e preemptado (PREEMPT) e volta ao
+#  RR   : 1500 ms > time slice de 500 ms -> e preemptado (preempted) e volta ao
 #         fim da ready queue; precisa de 3 time slices por burst.
 #  MLFQ : esgota o time slice de Q2 (250 ms) e de Q1 (500 ms) -> desce ate Q0
 #         (RULE 4); em Q0 faz round-robin com slices de 1000 ms (RULE 2); e

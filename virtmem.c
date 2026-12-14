@@ -12,7 +12,6 @@
 #include <time.h>
 
 #include "queue.h"
-#include "sync.h"   // sim_log (mensagens)
 
 /* No ponto de partida só o FIFO está disponível.
  * TODO (alunos): acrescentar "RANDOM", "LRU", "NRU" e "CLOCK" a esta lista (pela
@@ -48,18 +47,6 @@ int set_eviction_algo(const char *ev_str) {
 
 const char *get_eviction_algo_str(void) {
     return eviction_algo_str[eviction_algo];
-}
-
-/* Etiqueta das mensagens da memória virtual, com o algoritmo escolhido em --vm.
- * Mesma ordem do enum eviction_algo_en. */
-const char *vm_log_tag(void) {
-    static const char *tags[] = {"VM FIFO", "VM RANDOM", "VM LRU", "VM NRU", "VM CLOCK"};
-    return tags[eviction_algo];
-}
-
-/* Nº de frames livres neste momento (a free_stack guarda as frames livres). */
-static int free_frames(const frame_table_t *ft) {
-    return ft->free_stack.top + 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -249,15 +236,15 @@ pte_t *page_request(pcb_t *pcb, frame_table_t *frame_table, swap_hash_t *swap, i
 
     if (is_active(pte)) {
         // page hit
-        sim_log(current_time_ms, vm_log_tag(), "  PID %d VPN %-3d -> HIT: already in frame %d",
-                pcb->pid, vpn, pte->pfn);
+        //TODO ADICIONADO PRINTF PAGE HIT
+        printf("[PID %d] Page Hit: VPN %d Found in Frame %d.\n\n", pcb->pid, vpn, pte->pfn);
         update_eviction_array(&frame_table->eviction_order, pte->pfn, current_time_ms);
         return pte;
     }
 
     npagefaults++;
-    // A mensagem da falta de página é escrita mais abaixo, quando já se sabe de
-    // onde vem a página (swap ou página nova) e em que frame fica.
+    //TODO ADICIONADO PRINTF PAGE FAULT
+    printf("[PID %d] Page Fault: VPN %d Requested but not in RAM.\n\n", pcb->pid, vpn);
 
     if (is_valid(pte)) {
         // está em swap
@@ -275,9 +262,6 @@ pte_t *page_request(pcb_t *pcb, frame_table_t *frame_table, swap_hash_t *swap, i
             printf("WARNING: swap-in failed for vpn %d of process %d\n", vpn, pcb->pid);
         }
         pte->pfn = next_pfn;
-        sim_log(current_time_ms, vm_log_tag(), "  PID %d VPN %-3d -> PAGE FAULT: page is in swap"
-                " -> SWAP-IN into frame %d (free frames left: %d)",
-                pcb->pid, vpn, next_pfn, free_frames(frame_table));
         update_eviction_array(&frame_table->eviction_order, next_pfn, current_time_ms);
         return pte;
     }
@@ -295,9 +279,6 @@ pte_t *page_request(pcb_t *pcb, frame_table_t *frame_table, swap_hash_t *swap, i
     fd->pid = pcb->pid;
     fd->vpn = vpn;
     fd->pte->dirty = 1; // páginas novas nascem "dirty"
-    sim_log(current_time_ms, vm_log_tag(), "  PID %d VPN %-3d -> PAGE FAULT: first access ->"
-            " new page in frame %d, born dirty (no copy in swap yet) (free frames left: %d)",
-            pcb->pid, vpn, next_pfn, free_frames(frame_table));
     update_eviction_array(&frame_table->eviction_order, next_pfn, current_time_ms);
     return pte;
 }
@@ -308,9 +289,6 @@ int page_eviction(frame_table_t *frame_table, swap_hash_t *swap, int32_t min_pag
     nru_tick(frame_table, now_ms());
 
     while (frame_table->free_stack.top + 1 < min_pages_threshold) {
-        sim_log(now_ms(), vm_log_tag(), "  free frames %d < threshold %d -> must EVICT a page,"
-                " chosen by %s:", free_frames(frame_table), min_pages_threshold,
-                get_eviction_algo_str());
         int evict_pfn = evict(frame_table);
         if (evict_pfn == INVALID_PFN) {
             printf("No pframe to evict!\n");
@@ -322,17 +300,18 @@ int page_eviction(frame_table_t *frame_table, swap_hash_t *swap, int32_t min_pag
             printf("pfn %d has no valid vpn to evict!\n", evict_pfn);
             continue;
         }
+        //TODO ADDED PRINTF EVICTION
+        printf("[PID %d] Eviction: Frame %d -> VPN %d EVICTED.\n", fd->pid, evict_pfn, fd->vpn);
         pte->present = 0;
         if (pte->dirty) {
-            sim_log(now_ms(), vm_log_tag(), "  EVICTED frame %d (PID %d VPN %d): page is DIRTY"
-                    " -> SWAP-OUT (written to swap)", evict_pfn, fd->pid, fd->vpn);
+            //TODO ADDED PRINTF DIRTY PAGES
+            printf("[PID %d] Dirty Page: VPN %d is DIRTY -> swap-out to disc.\n\n", fd->pid, fd->vpn);
             if (swap_out(swap, fd) < 0) {
                 printf("Failed to swap out vpn %d of process %d\n", fd->vpn, fd->pid);
             }
         } else {
             // Página limpa: a cópia em swap já está atualizada, não é preciso escrever.
-            sim_log(now_ms(), vm_log_tag(), "  EVICTED frame %d (PID %d VPN %d): page is CLEAN"
-                    " (swap copy up to date) -> discarded, no swap-out", evict_pfn, fd->pid, fd->vpn);
+            printf("[PID %d] Clean Page: VPN %d is CLEAN -> discarded, no swap-out.\n\n", fd->pid, fd->vpn);
         }
         push_free_frame(&frame_table->free_stack, evict_pfn);
 
@@ -391,14 +370,10 @@ void free_pages(frame_table_t *frame_table, swap_hash_t *swap, pcb_t *pcb) {
         pcb->page_table.ptes[i].pfn = INVALID_PFN;
         pcb->page_table.ptes[i].present = 0;
     }
-    sim_log(now_ms(), vm_log_tag(), "PID %d terminated: freed %d frame(s) from RAM and %d"
-            " page(s) from swap (free frames now: %d)", pcb->pid, mem, sw, free_frames(frame_table));
-    // Os contadores são globais: somam todos os processos desde o arranque do
-    // simulador (não só o que terminou). A palavra "stats" é procurada pelo run.sh.
-    sim_log(now_ms(), vm_log_tag(), "%s stats (all processes since the simulator started):"
-            " accesses=%d faults=%d swap-in=%d swap-out=%d fault-rate=%.3f",
-            get_eviction_algo_str(), npageacc, npagefaults, nswapin, nswapout,
-            npageacc ? (float) npagefaults / (float) npageacc : 0.0f);
+    printf("Process %d terminated: freed %d pframes from RAM, %d vpages from swap\n", pcb->pid, mem, sw);
+    printf("%s stats: accesses=%d faults=%d swap-in=%d swap-out=%d fault-rate=%.3f\n",
+           get_eviction_algo_str(), npageacc, npagefaults, nswapin, nswapout,
+           npageacc ? (float) npagefaults / (float) npageacc : 0.0f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -490,21 +465,16 @@ static int32_t remove_at_index(array_t *arr, int idx) {
 static void print_eviction_state(const frame_table_t *ft, const char *algo) {
     const array_t *arr = &ft->eviction_order;
 
-    // A tabela inteira é escrita com o log_lock na mão (sim_log_held), para não ser
-    // cortada a meio por mensagens de outras threads.
-    uint32_t t = now_ms();
-    Pthread_mutex_lock(&log_lock);
-    sim_log_held(t, vm_log_tag(), "    %s: pages in RAM (%d), in load order (oldest first)%s:",
-            algo, arr->top + 1, eviction_algo == CLOCK ? "; '>' = clock hand" : "");
-    sim_log_held(t, vm_log_tag(), "      pos   frame    PID   VPN  use bit  last access");
+    //TODO ADDED PRINTF EVICTION ORDER
+    printf("[%s] Eviction order (%d frames, oldest loaded first):\n", algo, arr->top + 1);
     for (int i = 0; i <= arr->top; i++) {
         const array_elem_t *e = &arr->ids[i];
         const frame_desc_t *fd = &ft->frames[e->pfn];
-        sim_log_held(t, vm_log_tag(), "    %s [%2d]  F%-5u %5d %5u  %7u  %8u ms",
-                (eviction_algo == CLOCK && i == arr->last_index) ? ">" : " ",
-                i, e->pfn, fd->pid, fd->vpn, e->use_bit, e->last_accessed);
+        printf(" %s[%d]F%u(P%d V%u use bit =%u t=%u)\n",
+               (eviction_algo == CLOCK && i == arr->last_index) ? ">" : "",
+               i, e->pfn, fd->pid, fd->vpn, e->use_bit, e->last_accessed);
     }
-    Pthread_mutex_unlock(&log_lock);
+    printf("\n");
 }
 
 /**
@@ -584,9 +554,9 @@ int32_t random_eviction(frame_table_t *ft) {
     // Passo 4: sortear uma posição entre 0 e num_candidates - 1.
     int victim_idx = rand() % num_candidates;
 
-    sim_log(now_ms(), vm_log_tag(), "    RANDOM: rand() %% %d = %d -> victim is position [%d],"
-            " frame %u (VPN %u)", num_candidates, victim_idx, victim_idx,
-            arr->ids[victim_idx].pfn, ft->frames[arr->ids[victim_idx].pfn].vpn);
+    printf("[RANDOM] rand() %% %d = %d -> victim is frame %u (VPN %u)\n",
+           num_candidates, victim_idx, arr->ids[victim_idx].pfn,
+           ft->frames[arr->ids[victim_idx].pfn].vpn);
 
     // Passo 5: retirar a vítima do array e devolver a sua frame.
     return remove_at_index(arr, victim_idx);
@@ -633,10 +603,9 @@ int32_t lru_eviction(frame_table_t *ft) {
         }
     }
 
-    sim_log(now_ms(), vm_log_tag(), "    LRU: least recently used page = oldest last access"
-            " (%u ms) -> victim is position [%d], frame %u (VPN %u)",
-            arr->ids[victim_idx].last_accessed, victim_idx, arr->ids[victim_idx].pfn,
-            ft->frames[arr->ids[victim_idx].pfn].vpn);
+    printf("[LRU] Oldest last access t=%u ms -> victim is frame %u (VPN %u)\n\n",
+           arr->ids[victim_idx].last_accessed, arr->ids[victim_idx].pfn,
+           ft->frames[arr->ids[victim_idx].pfn].vpn);
 
     // Passo 5: retirar a vítima do array e devolver a sua frame.
     return remove_at_index(arr, victim_idx);
@@ -676,9 +645,9 @@ static void nru_clear_use_bits(frame_table_t *ft, uint32_t period_end_ms,
     // Passo 4: registar a limpeza no log (só quando há páginas em memória,
     //          para não encher o log enquanto o simulador está parado).
     if (arr->top >= 0) {
-        sim_log(current_time_ms, vm_log_tag(), "NRU periodic reset: period ended at %u ms"
-                " (applied now, before the next access) -> use bit = 0 for all %d page(s) in RAM",
-                period_end_ms, arr->top + 1);
+        printf("[NRU] Periodic reset: period ended at t=%u ms (applied at t=%u ms)"
+               " -> use bit = 0 for %d frames\n",
+               period_end_ms, current_time_ms, arr->top + 1);
     }
 }
 
@@ -750,16 +719,14 @@ int32_t nru_eviction(frame_table_t *ft) {
     }
 
     if (victim_idx >= 0) {
-        sim_log(now_ms(), vm_log_tag(), "    NRU: first page with use bit = 0 (not used in this"
-                " period) -> victim is position [%d], frame %u (VPN %u)", victim_idx,
-                arr->ids[victim_idx].pfn, ft->frames[arr->ids[victim_idx].pfn].vpn);
+        printf("[NRU] First page with use bit = 0 -> victim is frame %u (VPN %u)\n",
+               arr->ids[victim_idx].pfn, ft->frames[arr->ids[victim_idx].pfn].vpn);
     } else {
         // Passo 4: todas as páginas foram usadas neste período (use bit = 1);
         //          escolher a carregada há mais tempo (posição 0).
         victim_idx = 0;
-        sim_log(now_ms(), vm_log_tag(), "    NRU: all pages have use bit = 1 -> victim is the"
-                " oldest loaded page, position [0], frame %u (VPN %u)",
-                arr->ids[victim_idx].pfn, ft->frames[arr->ids[victim_idx].pfn].vpn);
+        printf("[NRU] All pages have use bit = 1 -> oldest loaded page, frame %u (VPN %u)\n",
+               arr->ids[victim_idx].pfn, ft->frames[arr->ids[victim_idx].pfn].vpn);
     }
 
     // Passo 5: retirar a vítima do array e devolver a sua frame.
@@ -805,8 +772,8 @@ int32_t clock_eviction(frame_table_t *ft) {
 
         if (e->use_bit == 0) {
             // Passo 4a: use bit = 0 -> esta página é a vítima.
-            sim_log(now_ms(), vm_log_tag(), "    CLOCK: hand at [%d] frame %u (VPN %u): use bit = 0"
-                    " -> victim", arr->last_index, e->pfn, ft->frames[e->pfn].vpn);
+            printf("[CLOCK] Hand at [%d] frame %u (VPN %u) use=0 -> victim\n",
+                   arr->last_index, e->pfn, ft->frames[e->pfn].vpn);
 
             // Passo 5: retirar a vítima. remove_at_index() deixa o ponteiro a
             //          apontar para a página seguinte à vítima, onde começará
@@ -817,9 +784,8 @@ int32_t clock_eviction(frame_table_t *ft) {
         // Passo 4b: use bit = 1 -> dar uma "segunda oportunidade": colocar o
         //           use bit a 0 e avançar o ponteiro para a próxima página
         //           (voltando ao início depois da última - lista circular).
-        sim_log(now_ms(), vm_log_tag(), "    CLOCK: hand at [%d] frame %u (VPN %u): use bit = 1"
-                " -> second chance: set use bit = 0, advance the hand",
-                arr->last_index, e->pfn, ft->frames[e->pfn].vpn);
+        printf("[CLOCK] Hand at [%d] frame %u (VPN %u) use=1 -> set use=0, advance\n",
+               arr->last_index, e->pfn, ft->frames[e->pfn].vpn);
         e->use_bit = 0;
         arr->last_index = (arr->last_index + 1) % (arr->top + 1);
     }
@@ -837,15 +803,8 @@ int32_t clock_eviction(frame_table_t *ft) {
  */
 int evict(frame_table_t *ft) {
     switch (eviction_algo) {
-        case FIFO: {
-            // Mostrar a ordem de carregamento e a vítima (a página à frente, [0]).
-            if (ft->eviction_order.top < 0) return INVALID_PFN;
-            print_eviction_state(ft, "FIFO");
-            int32_t pfn = fifo_eviction(&ft->eviction_order);
-            sim_log(now_ms(), vm_log_tag(), "    FIFO: page loaded longest ago -> victim is"
-                    " position [0], frame %d (VPN %u)", pfn, ft->frames[pfn].vpn);
-            return pfn;
-        }
+        case FIFO:
+            return fifo_eviction(&ft->eviction_order);
         case RANDOM:
             return random_eviction(ft);
         case LRU:

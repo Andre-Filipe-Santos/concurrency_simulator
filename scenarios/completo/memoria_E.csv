@@ -13,7 +13,7 @@
 # por burst com padrao 80-20: as paginas "quentes" 1 e 2 sao usadas em todos os
 # bursts; as "frias" 3-8 so de vez em quando.
 #  VM: com 12 frames (10 ocupadas antes de cada acesso) e 5 processos ha
-#      pressao de memoria -> EVICT em todos os algoritmos:
+#      pressao de memoria -> despejos (EVICTED) em todos os algoritmos:
 #   - LRU mantem as paginas quentes (acesso recente) e despeja as frias;
 #   - FIFO despeja pela ordem de carregamento, mesmo as quentes;
 #   - NRU usa o use bit (limpo de 500 em 500 ms, "periodic reset");

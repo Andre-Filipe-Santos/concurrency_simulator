@@ -7,7 +7,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 # TP3: o ossim usa threads POSIX (pthreads).
 find_package(Threads REQUIRED)
-add_executable(ossim ossim.c queue.c scheduler.c virtmem.c sync.c)
+add_executable(ossim ossim.c queue.c scheduler.c virtmem.c)
 target_link_libraries(ossim Threads::Threads)
 
 add_executable(application application.c burst_queue.c)

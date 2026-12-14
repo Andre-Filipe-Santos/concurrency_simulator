@@ -29,11 +29,17 @@ O `main()` (em `ossim.c`) cria, com `pthread_create`:
 O `main` fica à espera de `Ctrl-C` (SIGINT) ou SIGTERM; nessa altura acorda todas
 as threads, espera por elas com `pthread_join` e termina.
 
-A sincronização está descrita em **`sync.h`**: um mutex por estrutura partilhada
-(`ready_lock`, `command_lock`, `blocked_lock`, `vm_lock`, mais o `log_lock` das
-mensagens) e duas variáveis de condição (`ready_cond`, onde os cores esperam por
-processos prontos, e `blocked_cond`, onde o `block_worker` espera por processos
-bloqueados).
+A sincronização está em `ossim.c` (comentário antes das threads):
+
+- um mutex por estrutura partilhada: `command_lock` (`command_queue`),
+  `blocked_lock` (`blocked_queue`), `ready_lock` (`ready_queue` e filas do MLFQ) e
+  `vm_lock` (memória virtual);
+- duas variáveis de condição: `ready_cond`, onde os cores sem trabalho esperam por
+  processos prontos, e `blocked_cond`, onde o `block_worker` espera por processos
+  bloqueados;
+- quando uma thread precisa de mais do que um lock, pede-os sempre pela mesma
+  ordem (`command_lock` -> `blocked_lock` -> `ready_lock` -> `vm_lock`), o que
+  impede o deadlock.
 
 ## Páginas e frames
 
@@ -131,21 +137,23 @@ Os parâmetros do MLFQ e do RR são `#define` em `scheduler.h`.
 
 ## Mensagens do simulador
 
-Cada linha do `ossim` tem o mesmo formato em colunas:
+Cada thread escreve o seu nome e o seu TID quando arranca:
 
 ```
-[   6112 ms] [CORE 0  tid=380   ] SCHED FIFO | DISPATCH PID 384 (head of the ready queue): ...
- tempo        thread + TID         origem       o que aconteceu
+[CORE 0] core_worker thread started (tid=1575)
 ```
 
-- **thread + TID**: `MAIN`, `COMMAND`, `BLOCK` ou `CORE n`, com o identificador da
-  thread no kernel — mostra que são threads diferentes;
-- **origem**: `SCHED <alg.>` (decisões do escalonador, com a regra do MLFQ aplicada),
-  `VM <alg.>` (acessos, faltas de página, despejos com a tabela de páginas em
-  memória), `CMD` (pedidos e respostas), `I/O` (fim de bloqueios), `SYNC` (esperas
-  e sinais nas variáveis de condição), `THREAD` e `SIM` (arranque e fim).
+As mensagens do escalonador indicam o tempo, o core e a decisão (no MLFQ, a regra
+aplicada):
 
-As linhas são agrupadas em secções separadas por uma linha em branco.
+```
+[  1020 ms] [CORE 1] RR: PID 1579 time slice expired (500/1200 ms done) -> preempted, ...
+[  1530 ms] [CORE 0] MLFQ: RULE 4: PID 1581 used the 250 ms time slice of Q2 -> demoted to Q1
+```
+
+As mensagens do `command_worker` começam por `[COMMAND]` e as do `block_worker`
+por `[BLOCK]`. As mensagens da memória virtual (faltas de página, despejos,
+páginas *dirty*/*clean*, estatísticas) são as do Trabalho 2 e indicam o PID.
 
 ## Cenários e scripts
 

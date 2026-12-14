@@ -11,7 +11,7 @@
 # ---------------------------------------------------------------------------
 # APLICACAO C - CPU-bound: 5 bursts de 1400 ms (50 ms de E/S entre eles).
 #  1400 ms > 1000 ms (time slice de Q0): no MLFQ esgota o slice dentro de Q0
-#  e, se houver outro processo em Q0 a espera, da-lhe a vez (RULE 2 PREEMPT).
+#  e, se houver outro processo em Q0 a espera, da-lhe a vez (RULE 2).
 #  Com 3 cores, A + B + C ocupam os 3 cores e continua a haver preempcoes por
 #  prioridade (RULE 1) quando D ou E voltam da E/S.
 #  A, B e C duram mais do que D e E: no fim ficam so os tres em Q0, a disputar
