@@ -3,8 +3,8 @@
 # interativo_D, memoria_E). Serve para TODAS as combinacoes --sched x --vm.
 # Parametros recomendados do simulador:
 #   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
-# Mais cores: lancar o script_completo.sh varias vezes e dar 12 frames por
-# lancamento (4-5 cores: 2x e --pframes 24; 6-8 cores: 3x e --pframes 36).
+# Mais cores: 4-5 cores -> script_completo_4a5cores.sh e --pframes 24;
+#             6-8 cores -> script_completo_6a8cores.sh e --pframes 36.
 # Lancar: ./script_completo.sh (simulador noutro terminal) ou
 #         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
 # Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]

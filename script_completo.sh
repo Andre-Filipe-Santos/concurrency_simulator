@@ -24,16 +24,13 @@
 # Program arguments (ex.: --cores 2 --sched MLFQ --vm LRU --pframes 12 --threshold 2).
 #
 # MAIS CORES: as decisoes do escalonador so aparecem quando ha mais processos
-# prontos do que cores. Cada lancamento deste script traz 3 processos CPU-bound
-# (mais 24 paginas), por isso, para mais cores, lancar o script mais vezes e
-# dar 12 frames por cada lancamento:
+# prontos do que cores. Cada conjunto destas 5 aplicacoes traz 3 processos
+# CPU-bound (e 24 paginas), por isso, para mais cores, ha um script com mais
+# aplicacoes e 12 frames por cada conjunto:
 #
-#   --cores 1 a 3   1 lancamento  (5 aplicacoes)   --pframes 12
-#   --cores 4 a 5   2 lancamentos (10 aplicacoes)  --pframes 24
-#   --cores 6 a 8   3 lancamentos (15 aplicacoes)  --pframes 36
-#
-#   ex.: ./build/ossim --cores 8 --sched RR --vm LRU --pframes 36 --threshold 2
-#        ./script_completo.sh; ./script_completo.sh; ./script_completo.sh
+#   --cores 1 a 3   ./script_completo.sh            (5 aplicacoes)   --pframes 12
+#   --cores 4 a 5   ./script_completo_4a5cores.sh   (10 aplicacoes)  --pframes 24
+#   --cores 6 a 8   ./script_completo_6a8cores.sh   (15 aplicacoes)  --pframes 36
 #
 # No fim (quando as aplicacoes terminarem), parar o ossim com Ctrl-C.
 
