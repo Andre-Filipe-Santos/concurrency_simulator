@@ -27,7 +27,7 @@
  *  blocked_lock  blocked_queue                                 block_worker, command_worker,
  *                + flag de paragem block_stop                  main
  *  vm_lock       memória virtual: frame table, swap, tabelas   core_worker, command_worker
- *                de páginas, contadores e prints do virtmem
+ *                de páginas e contadores do virtmem
  *  log_lock      mensagens do simulador: nomes das threads e   todas
  *                secções do log (ver o fim deste ficheiro)
  *

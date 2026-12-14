@@ -30,9 +30,8 @@ Qualquer outro argumento e passado tal e qual ao ossim.
 Variavel BUILD_DIR: pasta dos binarios (omissao: build ou cmake-build-debug).
 
 Exemplos:
-  $0 --vpages 30 --pframes 20 --threshold 4 --scen scenarios/basico.csv
-  $0 --vpages 30 --pframes 20 --threshold 4 --vm LRU --scen scenarios/basico.csv
-  $0 --vpages 30 --pframes 20 --threshold 4 --scen scenarios/basico.csv
+  $0 --pframes 5 --threshold 1 --vm LRU --scen scenarios/workload_80_20.csv
+  $0 --cores 2 --sched MLFQ --vm LRU --pframes 12 --threshold 2 --scen scenarios/completo/cpu_A.csv --scen scenarios/completo/interativo_D.csv
 USAGE
 }
 

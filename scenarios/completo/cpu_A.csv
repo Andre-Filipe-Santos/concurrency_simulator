@@ -5,8 +5,7 @@
 #   --cores 2 --pframes 12 --threshold 2      (tambem funciona com 1 ou 3 cores)
 # Mais cores: 4-5 cores -> script_completo_4a5cores.sh e --pframes 24;
 #             6-8 cores -> script_completo_6a8cores.sh e --pframes 36.
-# Lancar: ./script_completo.sh (simulador noutro terminal) ou
-#         bash testar_combinacoes.sh (corre as 15 combinacoes, com logs).
+# Lancar: ./script_completo.sh (simulador noutro terminal).
 # Formato: tempo_cpu_ms, tempo_bloqueio_ms, nice, [paginas]
 #          (pagina negativa = escrita -> fica dirty; positiva = leitura)
 # ---------------------------------------------------------------------------
