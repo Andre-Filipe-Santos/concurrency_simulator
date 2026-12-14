@@ -16,13 +16,16 @@
  *
  *  Lock          Protege                                       Quem usa
  *  ------------  --------------------------------------------  ----------------------------
- *  ready_lock    ready_queue + estado interno do escalonador   core_worker, command_worker
- *                (filas do MLFQ, boost, sched_idle_cores)
+ *  ready_lock    ready_queue + estado interno do escalonador   core_worker, command_worker,
+ *                (filas do MLFQ, boost, sched_idle_cores)      main
+ *                + flag de paragem cores_stop
  *  command_lock  command_queue: "caixa de entrada" onde os      command_worker, core_worker,
- *                cores e o block_worker entregam processos     block_worker
+ *                cores e o block_worker entregam processos     block_worker, main
  *                ao command_worker (este passa-os para uma
  *                lista privada antes de ler os sockets)
- *  blocked_lock  blocked_queue                                 block_worker, command_worker
+ *                + flag de paragem command_stop
+ *  blocked_lock  blocked_queue                                 block_worker, command_worker,
+ *                + flag de paragem block_stop                  main
  *  vm_lock       memória virtual: frame table, swap, tabelas   core_worker, command_worker
  *                de páginas, contadores e prints do virtmem
  *  log_lock      mensagens do simulador: nomes das threads e   todas

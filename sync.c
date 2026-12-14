@@ -11,7 +11,7 @@
  *
  * São inicializados em sync_init() com pthread_mutex_init()/pthread_cond_init(),
  * a opção "preferencial" dos slides (SO-04, slide 25: "Opção 2 (preferencial):
- * pthread_mutex_init()" ... "always check success!"; slide 86 usa também
+ * pthread_mutex_init()" ... "always check success!"; o slide 64 usa também
  * pthread_cond_init()). Em relação ao inicializador estático
  * PTHREAD_MUTEX_INITIALIZER, esta forma:
  *   - é uma chamada de função, por isso o seu resultado pode ser verificado;
